@@ -4,7 +4,7 @@ This document explains the half of the project that is **not** the MCP server: w
 ADK is, how the agent wraps your MCP tools, how to run it, and exactly how it was deployed
 to Cloud Run.
 
-**Assumed background:** you already understand [`src/my_first_server`](../src/my_first_server) —
+**Assumed background:** you already understand [`mcp_server/src/my_first_server`](../mcp_server/src/my_first_server) —
 a FastMCP server exposing leave-management tools (`list_employees`, `get_leave_balance`,
 `apply_leave`, `get_leave_history`) that talk to TiDB. That part is a plain MCP server; it
 has no intelligence and does not call an LLM.
@@ -18,8 +18,8 @@ Three layers:
 | Layer | What it does | In this project |
 | --- | --- | --- |
 | **Database** | Stores employees and leave | TiDB Cloud (`Leave` DB) |
-| **MCP server** | Exposes *tools* (functions) over MCP | `src/my_first_server` |
-| **ADK agent** | Decides *which* tool to call, calls it, and answers in natural language | `adk_agent` |
+| **MCP server** | Exposes *tools* (functions) over MCP | `mcp_server/src/my_first_server` |
+| **ADK agent** | Decides *which* tool to call, calls it, and answers in natural language | `agent/` |
 
 An MCP server alone is not an agent — it just answers JSON-RPC requests. A language model
 alone can chat but cannot touch your database. **ADK is the glue**: it gives an LLM a set
@@ -44,8 +44,8 @@ tool schemas from your MCP server and lets the model choose.
 
 | Term | Meaning | Where it appears |
 | --- | --- | --- |
-| **Agent** | An LLM + instructions + tools. The reasoning unit. | `LlmAgent` in `adk_agent/agent.py` |
-| **Tool / Toolset** | Something the agent can call. `McpToolset` makes every MCP tool callable. | `McpToolset` in `adk_agent/agent.py` |
+| **Agent** | An LLM + instructions + tools. The reasoning unit. | `LlmAgent` in `agent/agent.py` |
+| **Tool / Toolset** | Something the agent can call. `McpToolset` makes every MCP tool callable. | `McpToolset` in `agent/agent.py` |
 | **Session** | One conversation's state (message history). Identified by `session_id`. | `POST /run` body; `user_id` + `session_id` |
 | **Runner** | Executes an agent for a session and streams the resulting events. | Created by `adk web` / `adk api_server` |
 | **Event** | One step in a turn (a model reply, a tool call, a tool result). `/run` returns a list of these. | The JSON array returned by `POST /run` |
@@ -56,21 +56,25 @@ inside it and imports a variable named `root_agent`.
 
 ---
 
-## 3. The agent in this repo — walkthrough of `adk_agent/`
+## 3. The agent in this repo — walkthrough of `agent/`
 
-The whole agent is two files.
+The ADK app is a small folder: `agent.py` (the agent), `skills_loader.py` (the two tools
+that surface the skills), and `skills/` (one `SKILL.md` per capability).
 
-### `adk_agent/__init__.py`
+### `agent/__init__.py`
 
 ```python
 from . import agent
 ```
 
-That is all — it makes `root_agent` importable as `adk_agent.agent.root_agent`.
+That is all — it makes `root_agent` importable as `adk_agent.agent.root_agent` (the ADK
+app folder is named `adk_agent` inside the container image).
 
-### `adk_agent/agent.py`
+### `agent/agent.py`
 
 ```python
+from .skills_loader import list_skills, load_skill
+
 _mcp_env = get_default_environment()
 _mcp_env.update({k: v for k, v in os.environ.items() if k.startswith("DB_")})
 _mcp_env["MCP_TRANSPORT"] = "stdio"
@@ -78,8 +82,14 @@ _mcp_env["MCP_TRANSPORT"] = "stdio"
 root_agent = LlmAgent(
     model=os.getenv("AGENT_MODEL", "gemini-flash-latest"),
     name="leave_manager_agent",
-    instruction="Help users check leave balances, apply for leave, and view leave history.",
+    instruction=(
+        "You are the Leave Manager assistant. Before answering, call list_skills() "
+        "to see the available skills, then call load_skill(name) for the relevant one "
+        "and follow its instructions. ..."
+    ),
     tools=[
+        list_skills,
+        load_skill,
         McpToolset(
             connection_params=StdioConnectionParams(
                 server_params=StdioServerParameters(
@@ -93,10 +103,18 @@ root_agent = LlmAgent(
 )
 ```
 
+### `agent/skills/` (Agent Skills)
+
+A **skill** is a folder under `skills/` with a `SKILL.md` (front matter `name` +
+`description`, then step-by-step instructions) plus any bundled files it needs. Only
+`name` + `description` are cheap to read; the agent pulls a skill's full instructions on
+demand via `load_skill` (progressive disclosure). `skills_loader.py` exposes the two
+tools — `list_skills()` and `load_skill(name, path="")`.
+
 Four things to understand here:
 
 1. **`command="my-first-server"`** — that string is the console script declared in
-   [`pyproject.toml`](../pyproject.toml) (`[project.scripts]`). Installing the MCP server
+   [`pyproject.toml`](../mcp-server/pyproject.toml) (`[project.scripts]`). Installing the MCP server
    package puts `my-first-server` on `PATH`, which is what lets ADK launch it. Nothing
    is hard-coded to a Windows path.
 
@@ -112,8 +130,8 @@ Four things to understand here:
    subprocess.
 
 4. **`model` / `instruction`** — the model comes from `AGENT_MODEL`; the instruction is
-   what the LLM is told to do. The *tools* are not listed here — ADK discovers them from
-   the MCP server at run time.
+   what the LLM is told to do. The **MCP** tools are not listed here — ADK discovers them
+   from the MCP server at run time. Only the two skill-loader tools are declared explicitly.
 
 ---
 
@@ -123,15 +141,15 @@ Prerequisites: Python 3.10+, [uv](https://docs.astral.sh/uv/), a `.env` with you
 values, and a Gemini API key (`GOOGLE_API_KEY`).
 
 ```powershell
-cd my-first-server
+cd ../mcp-server                    # the MCP server's venv puts `my-first-server` on PATH
 uv sync
-uv pip install -r adk_agent/requirements.txt   # installs google-adk[mcp]==2.11.0
+uv pip install -r ../agent/requirements.txt   # installs google-adk[mcp]==2.11.0
 
 # Dev UI in the browser (best for exploring)
-adk web adk_agent
+uv run adk web ../agent
 
 # One-shot CLI run
-adk run adk_agent
+uv run adk run ../agent
 ```
 
 `AGENTS_DIR` can be an agents directory (each subdirectory an agent) or — as used here — a
@@ -148,7 +166,7 @@ Take the real question: *"How many leave days does emp_001 have?"*
 
 1. **Request arrives.** The caller `POST`s to `/run` with the app name, user, session, and
    the user's message.
-2. **Runner loads the agent** — `adk_agent/agent.py` is imported, `root_agent` is found
+2. **Runner loads the agent** — `agent/agent.py` is imported, `root_agent` is found
    (logged as `Found root_agent in adk_agent.agent`).
 3. **Toolset starts the MCP server** as a subprocess. Your server prints
    `LeaveManager MCP Server Started (transport=stdio)`, and ADK issues a `ListToolsRequest`
@@ -181,24 +199,25 @@ Two designs were possible:
 - **Option B — two services**: MCP server as its own Cloud Run service exposing
   `/mcp`, with the agent connecting over `StreamableHTTPConnectionParams`.
 
-Option A was chosen for simplicity. Option B is still available via
-[`Dockerfile.mcp`](../Dockerfile.mcp).
+Option A was chosen for simplicity. Option B remains possible by running the MCP server
+with `MCP_TRANSPORT=streamable-http` and connecting the agent over
+`StreamableHTTPConnectionParams`.
 
-### The container: [`Dockerfile`](../Dockerfile)
+### The container: [`../Dockerfile`](../Dockerfile)
 
 ```dockerfile
 FROM python:3.10-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MCP_TRANSPORT=stdio PORT=8080
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
-COPY src ./src
+COPY mcp-server/pyproject.toml mcp-server/README.md ./
+COPY mcp-server/src ./src
 RUN pip install --no-cache-dir .                 # installs the `my-first-server` script
 
-COPY adk_agent/requirements.txt ./adk_agent/requirements.txt
-RUN pip install --no-cache-dir -r adk_agent/requirements.txt   # google-adk[mcp]
+COPY agent/requirements.txt ./agents/adk_agent/requirements.txt
+RUN pip install --no-cache-dir -r ./agents/adk_agent/requirements.txt   # google-adk[mcp]
 
-COPY adk_agent ./agents/adk_agent                # agent under an agents dir
+COPY agent ./agents/adk_agent                    # agent under an agents dir
 
 EXPOSE 8080
 CMD ["adk", "api_server", "--host=0.0.0.0", "--port=8080", "--no-reload", "--auto_create_session", "/app/agents"]
@@ -208,7 +227,7 @@ Three details that matter:
 
 - The MCP server is installed **as a package**, so `my-first-server` exists on `PATH`
   inside the image — that is exactly what `agent.py` shells out to.
-- `adk_agent` is copied to `agents/adk_agent`, so the agents directory is `/app/agents`.
+- `agent/` is copied to `agents/adk_agent`, so the agents directory is `/app/agents`.
 - `--no-reload` is required: uvicorn's auto-reload does not work on Cloud Run.
 
 ### The deploy commands
@@ -221,8 +240,8 @@ gcloud config set project <PROJECT_ID>
 # 2. One-time: enable the APIs
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
 
-# 3. Deploy (Cloud Build builds the image remotely — no local Docker needed)
-cd my-first-server
+# 3. Deploy (Cloud Build builds the image remotely — no local Docker needed).
+#    Run from the repository root (MCP/), which contains the Dockerfile.
 gcloud run deploy leave-agent `
   --source . `
   --region asia-northeast1 `
@@ -246,10 +265,10 @@ gcloud run services update leave-agent --region asia-northeast1 `
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `Build failed`, Buildpacks looking for an entrypoint | `gcloud run deploy --source` was run from the **parent** folder, so no `Dockerfile` was found and buildpacks were used | Point `--source` at `my-first-server` |
+| `Build failed`, Buildpacks looking for an entrypoint | `gcloud run deploy --source` was run from the **parent** folder, so no `Dockerfile` was found and buildpacks were used | Point `--source` at the repository root (`MCP/`) |
 | `DB_PASSWORD ` / `GOOGLE_API_KEY ` "missing" at runtime | Env var names picked up a **trailing space** while being typed into the console | Re-set them with clean names (`--set-env-vars` replaces the *entire* set) |
 | `POST /run` → **504** timeout | The chosen model was unusually slow (~90–225 s per call) | Switch `AGENT_MODEL` to a faster Gemini model |
-| `/mcp` → 404 on the agent URL | Expected in Option A — the MCP server is a stdio subprocess, there is no HTTP `/mcp` route | Use Option B (`Dockerfile.mcp`) if you need one |
+| `/mcp` → 404 on the agent URL | Expected in Option A — the MCP server is a stdio subprocess, there is no HTTP `/mcp` route | Run it with `MCP_TRANSPORT=streamable-http` (Option B) if you need one |
 | Browser gets 403 on the service URL | Cloud Run services are private by default | Call with an ID token, or make it public (needs `run.services.setIamPolicy`) |
 
 ---
@@ -267,7 +286,7 @@ curl -X POST "https://leave-agent-<hash>.asia-northeast1.run.app/run" `
 ```
 
 Endpoints: `GET /list-apps`, `POST /apps/{app}/users/{user}/sessions`,
-`POST /run`. The `app_name` is the folder name, `adk_agent`.
+`POST /run`. The `app_name` is the ADK app folder name inside the image, `adk_agent`.
 
 On Cloud Run, ADK switches to **in-memory** session storage, so a `session_id` only exists
 within the lifetime of an instance. Send a fresh `session_id` per conversation, or repeat
@@ -306,13 +325,13 @@ TiDB (the seed data uses `E001`/`E002`, not `emp_001`).
 ## 9. Cheat sheet
 
 ```powershell
-# Local
+# Local (from mcp-server/)
 uv sync
-uv pip install -r adk_agent/requirements.txt
-adk web adk_agent                                   # dev UI
-adk run adk_agent                                   # CLI
+uv pip install -r ../agent/requirements.txt
+uv run adk web ../agent                             # dev UI
+uv run adk run ../agent                             # CLI
 
-# Deploy
+# Deploy (from the repository root, MCP/)
 gcloud run deploy leave-agent --source . --region asia-northeast1 --port 8080
 
 # Logs
@@ -323,5 +342,5 @@ curl -H "Authorization: Bearer $(gcloud auth print-identity-token)" ^
   -X POST https://leave-agent-<hash>.asia-northeast1.run.app/run -d @body.json
 ```
 
-Further reading: [`../README.md`](../README.md) · [`configuration.md`](configuration.md) ·
-[`tools.md`](tools.md) · [ADK documentation](https://google.github.io/adk-docs/)
+Further reading: [`../mcp-server/README.md`](../mcp-server/README.md) · [`../mcp-server/docs/configuration.md`](../mcp-server/docs/configuration.md) ·
+[`../mcp-server/docs/tools.md`](../mcp-server/docs/tools.md) · [ADK documentation](https://google.github.io/adk-docs/)

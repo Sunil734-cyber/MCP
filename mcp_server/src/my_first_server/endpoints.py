@@ -1,3 +1,11 @@
+"""MCP tool registration for the LeaveManager server.
+
+This module exposes the MCP *tools* - the atomic functions the agent can call.
+Business-level "skills" (the step-by-step instructions that tell the agent *how*
+to do a job, plus any bundled files) live with the agent in
+``../agent/skills/<skill>/SKILL.md``.
+"""
+
 from datetime import date
 from typing import List, Optional
 
@@ -30,7 +38,7 @@ def _validate_future_dates(leave_dates: List[str]) -> Optional[str]:
 
 
 def register_endpoints(mcp: FastMCP) -> None:
-    """Register all LeaveManager MCP tools and resources."""
+    """Register the MCP tools on the server."""
 
     @mcp.tool()
     def get_leave_balance(employee_id: str) -> str:
@@ -74,6 +82,7 @@ def register_endpoints(mcp: FastMCP) -> None:
         history = ", ".join(dates) if dates else "No leaves taken."
         return f"Leave history for {employee_id}: {history}"
 
+    # --- Legacy demo ---------------------------------------------------------
     @mcp.tool()
     def get_greeting(name: str) -> str:
         """Get a personalized greeting"""

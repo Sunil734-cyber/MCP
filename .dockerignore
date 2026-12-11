@@ -1,10 +1,23 @@
+# Version control
 .git
 **/.git
+
+# Python virtualenvs & caches
 .venv
-.env
+**/.venv
 __pycache__
 **/__pycache__
 *.pyc
+
+# Local secrets / environment files
+.env
+**/.env
+
+# Not needed in the image (the Dockerfile copies only src/, pyproject.toml, README.md, and agent/)
 tests
+**/tests
 docs
+**/docs
 sql
+**/sql
+agent/skills/*/references/

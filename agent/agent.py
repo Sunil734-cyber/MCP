@@ -6,6 +6,8 @@ from google.adk.tools.mcp_tool.mcp_session_manager import StdioConnectionParams
 from mcp import StdioServerParameters
 from mcp.client.stdio import get_default_environment
 
+from .skills_loader import list_skills, load_skill
+
 # The MCP stdio client only inherits a small whitelist of environment variables
 # (PATH, HOME, ...), so the TiDB credentials must be forwarded explicitly.
 # Passing `env` replaces the default environment, so start from it and layer the
@@ -18,8 +20,16 @@ _mcp_env["MCP_TRANSPORT"] = "stdio"
 root_agent = LlmAgent(
     model=os.getenv("AGENT_MODEL", "gemini-flash-latest"),
     name="leave_manager_agent",
-    instruction="Help users check leave balances, apply for leave, and view leave history.",
+    instruction=(
+        "You are the Leave Manager assistant. Before answering, call list_skills() "
+        "to see the available skills, then call load_skill(name) for the relevant one "
+        "and follow its instructions. Use the leave_management skill for balances, "
+        "applications, and history, and the employee_directory skill for listing "
+        "employees. Skills marked as placeholders are not available yet - say so politely."
+    ),
     tools=[
+        list_skills,
+        load_skill,
         McpToolset(
             connection_params=StdioConnectionParams(
                 server_params=StdioServerParameters(

@@ -12,10 +12,10 @@ The project ships three pieces that work together:
 1. **MCP server** (`src/my_first_server/`) — exposes leave-management **tools** and a
    **resource** over MCP, backed by TiDB. It can run over `stdio` (local MCP clients) or
    `streamable-http` (remote/cloud clients).
-2. **ADK agent** (`adk_agent/`) — a Google ADK `LlmAgent` that connects to the MCP server
+2. **ADK agent** (`agent/`) — a Google ADK `LlmAgent` that connects to the MCP server
    and lets users check balances, apply for leave, and view history by chatting. This is
    the main way the tools are consumed.
-3. **Web UI** (`../frontend/`) — a Next.js chat interface that talks to the deployed ADK
+3. **Web UI** (`../../frontend/`) — a Next.js chat interface that talks to the deployed ADK
    agent through a server-side API route.
 
 The typical request flow looks like this:
@@ -35,22 +35,26 @@ The MCP server can also be used **on its own**, without the agent, by any MCP cl
 
 ```text
 MCP/
-├── my-first-server/            # MCP server + ADK agent (this README)
-│   ├── src/my_first_server/    # MCP server package
-│   │   ├── __init__.py         # FastMCP instance + transport loop
-│   │   ├── config.py           # env-driven DB / server config
-│   │   ├── db.py               # transactional TiDB/MySQL layer
-│   │   └── endpoints.py        # MCP tools & resource
-│   ├── adk_agent/              # Google ADK agent
-│   │   ├── agent.py            # LlmAgent + McpToolset definition
-│   │   └── requirements.txt    # google-adk[mcp]
-│   ├── docs/                   # configuration.md, tools.md
-│   ├── sql/queries.sql         # example queries
-│   ├── tests/                  # unit tests
-│   ├── Dockerfile              # single-container: ADK agent + MCP server
-│   ├── Dockerfile.mcp          # MCP server only (streamable-http)
-│   └── pyproject.toml
-└── frontend/                   # Next.js chat UI
+├── backend/                    # Backend repo (this project + agent)
+│   ├── mcp_server/             # this project: the MCP server package
+│   │   ├── src/my_first_server/    # MCP server package
+│   │   │   ├── __init__.py         # FastMCP instance + transport loop
+│   │   │   ├── config.py           # env-driven DB / server config
+│   │   │   ├── db.py               # transactional TiDB/MySQL layer
+│   │   │   └── endpoints.py        # MCP tools & resource
+│   │   ├── docs/                   # configuration.md, tools.md
+│   │   ├── sql/queries.sql         # example queries
+│   │   ├── tests/                  # unit tests
+│   │   └── pyproject.toml
+│   ├── agent/                      # Google ADK agent (see agent/README.md)
+│   │   ├── agent.py                # LlmAgent + McpToolset definition
+│   │   ├── skills/                 # Agent Skills (one SKILL.md per capability)
+│   │   └── requirements.txt        # google-adk[mcp]
+│   ├── deploy/
+│   │   └── Dockerfile             # single-container: ADK agent + MCP server
+│   └── .dockerignore
+├── frontend/                       # Next.js chat UI (separate repo)
+└── .screenshots/
 ```
 
 ## Google ADK in this project
@@ -62,7 +66,7 @@ can be served programmatically or through the built-in CLI/Dev UI.
 
 ### The agent
 
-The whole agent is defined in [`adk_agent/agent.py`](adk_agent/agent.py):
+The whole agent is defined in [`../agent/agent.py`](../agent/agent.py):
 
 ```python
 from google.adk.agents import LlmAgent
@@ -110,24 +114,24 @@ Key points:
 
 ADK ships a CLI. `AGENTS_DIR` may be either a directory of agents (each subdirectory an
 agent) **or a direct path to a single agent folder** — both forms work here. Run from
-`my-first-server/`:
+`mcp-server/` (the MCP server's venv, so the `my-first-server` script is on `PATH`):
 
 ```powershell
 # Install the MCP server package and the agent's dependencies
 uv sync
-uv pip install -r adk_agent/requirements.txt
+uv pip install -r ../agent/requirements.txt
 
 # 1) Dev UI in the browser
-adk web adk_agent
+uv run adk web ../agent
 
 # 2) One-shot CLI run
-adk run adk_agent
+uv run adk run ../agent
 
 # 3) HTTP API server (FastAPI) — this is what runs in the container
-adk api_server --host 0.0.0.0 --port 8080 --no-reload --auto_create_session adk_agent
+uv run adk api_server --host 0.0.0.0 --port 8080 --no-reload --auto_create_session ../agent
 ```
 
-In the image, `adk_agent/` is copied to `agents/adk_agent/` (see [`Dockerfile`](Dockerfile)),
+In the image, `agent/` is copied to `agents/adk_agent/` (see [`../deploy/Dockerfile`](../deploy/Dockerfile)),
 so the container passes the agents directory `/app/agents`.
 
 ### ADK HTTP endpoints
@@ -219,21 +223,22 @@ Desktop MCP client snippet.
 ## Local development
 
 ```powershell
-cd my-first-server
+cd mcp_server
 Copy-Item .env.example .env      # then fill in your TiDB credentials
 uv sync
 uv run my-first-server           # runs the MCP server over stdio
 ```
 
-To exercise the agent against it, install the agent deps and use `adk web agents`.
+To exercise the agent against it, install the agent deps and use `uv run adk web ../agent`.
 
 ## Deployment (Google Cloud Run)
 
-The included [`Dockerfile`](Dockerfile) builds a **single container** that runs the ADK
-agent over HTTP and spawns the MCP server as a `stdio` subprocess. Deploy from
-`my-first-server/`:
+The included [`../deploy/Dockerfile`](../deploy/Dockerfile) builds a **single container** that runs the
+ADK agent over HTTP and spawns the MCP server as a `stdio` subprocess. Deploy from the
+`backend/` directory:
 
 ```powershell
+cd backend
 gcloud run deploy leave-agent `
   --source . `
   --region asia-northeast1 `
@@ -244,30 +249,28 @@ gcloud run deploy leave-agent `
 
 Notes:
 
-- `--source .` must point at the directory containing the `Dockerfile`; otherwise Cloud
-  Run falls back to Buildpacks and the build fails looking for an app entrypoint.
+- `--source .` must point at the `backend/` directory containing the `deploy/Dockerfile`.
 - Keep secrets in **Secret Manager** and use `--set-secrets` rather than plain env vars.
 - The service is **private** by default. Callers need `roles/run.invoker` and must send an
   ID token, e.g. `Authorization: Bearer $(gcloud auth print-identity-token)`.
 - **Cold starts**: ADK + Gemini + the MCP subprocess can be slow on the first request;
   `--min-instances 1` removes that latency at extra cost.
-- [`Dockerfile.mcp`](Dockerfile.mcp) is a separate, MCP-only image that serves
-  `streamable-http` on `/mcp` — use it if you want to expose the tools directly to other
-  MCP clients.
+- The MCP server can also be exposed on its own by running it with
+  `MCP_TRANSPORT=streamable-http`, which serves `/mcp` for other MCP clients.
 
-Deploying the [web UI](../frontend/) is a similar `gcloud run deploy --source .` from the
-`frontend/` directory; it authenticates to `leave-agent` with its own Cloud Run identity.
+The [web UI](../../frontend/) is a static Next.js export deployed to **Firebase Hosting**
+(`npm run build` then `firebase deploy --only hosting`).
 
 ## Testing
 
 ```powershell
-cd my-first-server
+cd mcp-server
 uv run python -m unittest discover -s tests -v
 ```
 
 ## Documentation
 
-- [Google ADK — End-to-End Guide](docs/adk.md)
+- [Google ADK — End-to-End Guide](../agent/README.md)
 - [Configuration](docs/configuration.md)
 - [MCP Tools & Resources](docs/tools.md)
 - [Example SQL queries](sql/queries.sql)

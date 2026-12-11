@@ -9,6 +9,19 @@ from my_first_server.config import get_server_config
 from my_first_server.endpoints import _validate_future_dates
 
 
+def _tool_text(result) -> str:
+    """Extract text from a FastMCP call_tool result.
+
+    A tool that returns a ``str`` gets an output schema, so call_tool returns a
+    ``(unstructured_content, structured_content)`` tuple. Unwrap that first.
+    """
+    if isinstance(result, tuple):
+        result = result[0]
+    if isinstance(result, dict):
+        return result.get("text", "")
+    return "".join(getattr(block, "text", "") for block in result)
+
+
 class ValidateFutureDatesTests(unittest.TestCase):
     def test_valid_future_dates(self) -> None:
         tomorrow = (date.today() + timedelta(days=1)).isoformat()
@@ -58,6 +71,42 @@ class McpRegistrationTests(unittest.TestCase):
         )
 
 
+class ToolExecutionTests(unittest.TestCase):
+    @patch("my_first_server.endpoints.get_employee_balance")
+    def test_get_leave_balance_returns_balance(self, mock_balance) -> None:
+        mock_balance.return_value = 16
+        result = asyncio.run(
+            my_first_server.mcp.call_tool("get_leave_balance", {"employee_id": "E001"})
+        )
+        self.assertIn("16", _tool_text(result))
+
+    @patch("my_first_server.endpoints.get_employee_balance")
+    def test_get_leave_balance_handles_unknown_employee(self, mock_balance) -> None:
+        mock_balance.return_value = None
+        result = asyncio.run(
+            my_first_server.mcp.call_tool("get_leave_balance", {"employee_id": "X999"})
+        )
+        self.assertIn("not found", _tool_text(result))
+
+    @patch("my_first_server.endpoints.list_all_employees")
+    def test_list_employees_defaults_to_ids_only(self, mock_list) -> None:
+        mock_list.return_value = [("E001", 16), ("E002", 10)]
+        result = asyncio.run(my_first_server.mcp.call_tool("list_employees", {}))
+        text = _tool_text(result)
+        self.assertIn("E001", text)
+        self.assertNotIn("16", text)
+
+    @patch("my_first_server.endpoints.list_all_employees")
+    def test_list_employees_include_balance(self, mock_list) -> None:
+        mock_list.return_value = [("E001", 16)]
+        result = asyncio.run(
+            my_first_server.mcp.call_tool("list_employees", {"include_balance": True})
+        )
+        text = _tool_text(result)
+        self.assertIn("E001", text)
+        self.assertIn("16", text)
+
+
 class ServerConfigTests(unittest.TestCase):
     def test_defaults_to_stdio(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
@@ -85,7 +134,7 @@ class StartupTests(unittest.TestCase):
     ) -> None:
         my_first_server.main()
 
-        mock_run.assert_called_once_with()
+        mock_run.assert_called_once_with(transport="stdio")
         mock_get_connection.assert_not_called()
 
 

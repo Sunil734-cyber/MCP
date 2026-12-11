@@ -36,7 +36,7 @@ The server connects to the database selected by `DB_*` settings when a database 
 
 ## Starting the Server
 
-From `my-first-server/`:
+From `mcp_server/`:
 
 ```powershell
 uv sync
@@ -56,7 +56,7 @@ Add the following to `%APPDATA%\Claude\claude_desktop_config.json` on Windows (a
       "command": "uv",
       "args": [
         "--directory",
-        "C:\\Users\\sunil\\OneDrive\\Attachments\\Agentic -AI\\MCP\\my-first-server",
+        "C:\\Users\\sunil\\OneDrive\\Attachments\\Agentic -AI\\MCP\\backend\\mcp_server",
         "run",
         "my-first-server"
       ]
@@ -67,7 +67,7 @@ Add the following to `%APPDATA%\Claude\claude_desktop_config.json` on Windows (a
 
 ## Cloud Run & Google ADK Deployment
 
-The included [Dockerfile](../Dockerfile) runs the server with `MCP_TRANSPORT=streamable-http` on `0.0.0.0:$PORT` (default `8000`).
+The included [Dockerfile](../../deploy/Dockerfile) runs the server with `MCP_TRANSPORT=streamable-http` on `0.0.0.0:$PORT` (default `8000`).
 
 1. Deploy the container to **Google Cloud Run** and pass `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` pointing to your cloud MySQL instance (e.g., Cloud SQL for MySQL).
 2. Connect from **Google ADK** (`google-adk`) using `McpToolset`:
